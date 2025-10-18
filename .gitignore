@@ -10,11 +10,14 @@ yarn-error.log*
 # Env
 .env
 .env.*
+.env.local
 
 # Node
 node_modules/
 dist/
 build/
+.next/
+out/
 
 # Editor
 .vscode/
