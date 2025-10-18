@@ -16,6 +16,11 @@
   const progressBar = $('#progressBar');
   const statusText = $('#statusText');
   const timeText = $('#timeText');
+  const lyricsEl = document.querySelector('#lyrics');
+  const enableVocalEl = document.querySelector('#enableVocal');
+  const vocalStyleEl = document.querySelector('#vocalStyle');
+  const vocalVolumeEl = document.querySelector('#vocalVolume');
+  let downloadUrl = null;
 
   let audioCtx = null;
   let master = null;
@@ -302,6 +307,176 @@
     scheduledStops.push(() => { try { o.stop(); } catch(e){} });
   }
 
+  // ====== Vocal（AI 番唱）合成 ======
+  const VOWEL_FORMANTS = {
+    a: [800, 1150, 2900],
+    e: [400, 2000, 2600],
+    i: [350, 2200, 3000],
+    o: [450, 800, 2830],
+    u: [325, 700, 2530],
+  };
+
+  function getFormants(vowel = 'a', style = 'female') {
+    const base = VOWEL_FORMANTS[vowel] || VOWEL_FORMANTS['a'];
+    let factor = 1.0;
+    if (style === 'female') factor = 1.2;
+    if (style === 'robot') factor = 1.05;
+    return base.map(f => f * factor);
+  }
+
+  function vocalNote(ac, { midi, time, dur, vowel = 'a', style = 'female', gain = 0.35 }) {
+    const freq = midiToFreq(midi);
+
+    const osc = ac.createOscillator();
+    osc.type = style === 'robot' ? 'square' : 'sawtooth';
+    osc.frequency.setValueAtTime(freq, time);
+
+    const pre = ac.createBiquadFilter();
+    pre.type = 'lowpass';
+    pre.frequency.setValueAtTime(style === 'robot' ? 2400 : 3800, time);
+
+    const vGain = ac.createGain();
+    vGain.gain.value = 0;
+
+    // vibrato
+    const lfo = ac.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(style === 'robot' ? 4.2 : 5.5, time);
+    const lfoGain = ac.createGain();
+    lfoGain.gain.value = style === 'robot' ? 6 : 12; // cents
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.detune);
+
+    // formants in parallel
+    const [f1, f2, f3] = getFormants(vowel, style);
+    const bp1 = ac.createBiquadFilter(); bp1.type = 'bandpass'; bp1.Q.value = style === 'robot' ? 20 : 8; bp1.frequency.setValueAtTime(f1, time);
+    const bp2 = ac.createBiquadFilter(); bp2.type = 'bandpass'; bp2.Q.value = style === 'robot' ? 16 : 10; bp2.frequency.setValueAtTime(f2, time);
+    const bp3 = ac.createBiquadFilter(); bp3.type = 'bandpass'; bp3.Q.value = style === 'robot' ? 14 : 12; bp3.frequency.setValueAtTime(f3, time);
+
+    const g1 = ac.createGain(); g1.gain.value = 0.95;
+    const g2 = ac.createGain(); g2.gain.value = 0.75;
+    const g3 = ac.createGain(); g3.gain.value = 0.55;
+
+    osc.connect(pre);
+    pre.connect(bp1); pre.connect(bp2); pre.connect(bp3);
+    bp1.connect(g1); g1.connect(vGain);
+    bp2.connect(g2); g2.connect(vGain);
+    bp3.connect(g3); g3.connect(vGain);
+
+    // gentle space
+    const fx = createReverbish(ac, 0.22, 0.28, 6000);
+    vGain.connect(fx.input);
+    fx.output.connect(master.input);
+
+    // breath noise at onset
+    playNoise(ac, { time, dur: Math.min(0.06, Math.max(0.03, dur * 0.12)), gain: gain * 0.08, filter: { type: 'highpass', frequency: 4000, Q: 0.7 }, a: 0.001, d: 0.02, s: 0, r: 0.05, out: vGain });
+
+    // envelope
+    const stopEnv = env(vGain, time, 0.02, 0.12, 0.65, 0.22, gain);
+    stopEnv(time + Math.max(0.08, dur * 0.96));
+
+    osc.start(time);
+    lfo.start(time);
+    const stopAt = time + dur + 0.35;
+    osc.stop(stopAt);
+    lfo.stop(stopAt);
+
+    scheduledStops.push(() => { try { osc.stop(); } catch(e){} });
+    scheduledStops.push(() => { try { lfo.stop(); } catch(e){} });
+  }
+
+  function tokenizeLyrics(text) {
+    const tokens = [];
+    if (!text || !text.trim()) {
+      // default la-na pattern
+      const base = Array.from({ length: 64 }, (_, i) => (i % 2 === 0 ? 'a' : 'a'));
+      return base;
+    }
+    const vowels = ['a', 'e', 'i', 'o', 'u'];
+    let cycle = 0;
+
+    const parts = text.split(/(\s+|[，。！？,.!?;、\n]+)/);
+    for (const p of parts) {
+      if (!p || p.trim() === '') continue;
+      if (/^[\s，。！？,.!?;、]+$/.test(p)) { tokens.push('rest'); continue; }
+
+      // latin word
+      if (/[A-Za-z]/.test(p)) {
+        const m = p.normalize('NFKD').match(/[aeiou]/i);
+        tokens.push(m ? m[0].toLowerCase() : 'a');
+        continue;
+      }
+      // CJK char(s)
+      if (/[\u4e00-\u9fff]/.test(p)) {
+        for (const ch of p) {
+          if (/^[\u4e00-\u9fff]$/.test(ch)) {
+            tokens.push(vowels[cycle % vowels.length]);
+            cycle++;
+          } else {
+            tokens.push('rest');
+          }
+        }
+        continue;
+      }
+      tokens.push('a');
+    }
+
+    // merge excessive rests
+    const compact = [];
+    for (const t of tokens) {
+      if (t === 'rest' && compact[compact.length - 1] === 'rest') continue;
+      compact.push(t);
+    }
+    return compact.slice(0, 2048);
+  }
+
+  function scheduleVocals(ac, start, dur, rng, genreCfg, { lyrics = '', style = 'female', volume = 0.7 } = {}) {
+    const bpm = genreCfg.bpm || 100;
+    const beat = 60 / bpm;
+    const totalBeats = dur / beat;
+    const tokens = tokenizeLyrics(lyrics);
+    if (!tokens.length) return;
+
+    // distribute durations
+    const occupy = 0.88; // target occupancy of song by vocals
+    let perBeat = clamp((totalBeats * occupy) / tokens.length, 0.35, 1.1);
+    const minDurSec = 0.08;
+
+    // pitch range per style
+    const scale = SCALES[genreCfg.scale] || SCALES.major;
+    const baseRoot = (genreCfg.root || 48) + 12; // one octave up from root
+    const minMidi = style === 'male' ? 52 : 60; // E3 / C4
+    const maxMidi = style === 'male' ? 76 : 81; // E5 / A5
+
+    let deg = rng.int(0, scale.length - 1);
+    let oct = 1;
+    let tBeat = 0;
+
+    for (const tok of tokens) {
+      const isRest = tok === 'rest';
+      const durBeats = perBeat * (rng() < 0.08 ? 2 : 1); // sometimes hold longer
+      const nt = start + tBeat * beat;
+      const nd = Math.max(minDurSec, durBeats * beat * 0.94);
+      if (nt + nd > start + dur - 0.05) break;
+
+      if (!isRest) {
+        // stepwise melody
+        const step = rng.pick([-2, -1, -1, 0, 1, 1, 2, 3, -3]);
+        deg += step;
+        while (deg < 0) { deg += scale.length; oct -= 1; }
+        while (deg >= scale.length) { deg -= scale.length; oct += 1; }
+        let midi = baseRoot + scale[deg] + 12 * oct;
+        if (midi < minMidi) { midi += 12; oct += 1; }
+        if (midi > maxMidi) { midi -= 12; oct -= 1; }
+
+        const vowel = ['a','e','i','o','u'].includes(tok) ? tok : 'a';
+        vocalNote(ac, { midi, time: nt, dur: nd, vowel, style, gain: clamp(volume, 0, 1) * 0.5 });
+      }
+      tBeat += durBeats;
+      if (tBeat > totalBeats) break;
+    }
+  }
+
   // ====== 曲風邏輯 ======
   const GENRES = {
     edm: {
@@ -575,8 +750,10 @@
       mediaRecorder.onstop = () => {
         const blob = new Blob(recordedChunks, { type: mimeType || 'audio/webm' });
         const url = URL.createObjectURL(blob);
-        downloadBtn.href = url;
-        downloadBtn.download = makeFileName();
+        downloadUrl = url;
+        // 若下載按鈕是 <a> 元素可直接使用 href/download；若是 <button>，會在點擊時動態觸發下載
+        try { downloadBtn.href = url; } catch(e){}
+        try { downloadBtn.download = makeFileName(); } catch(e){}
         downloadBtn.disabled = false;
         statusText.textContent = '已完成，準備好下載';
       };
@@ -603,12 +780,26 @@
       console.error('Schedule error', e);
     }
 
+    // 人聲（AI 番唱）
+    if (enableVocalEl && enableVocalEl.checked) {
+      try {
+        scheduleVocals(audioCtx, startTime, durationSec, rng, g, {
+          lyrics: lyricsEl ? lyricsEl.value : '',
+          style: vocalStyleEl ? vocalStyleEl.value : 'female',
+          volume: vocalVolumeEl ? parseFloat(vocalVolumeEl.value || '0.7') : 0.7,
+        });
+      } catch (e) {
+        console.error('Vocal schedule error', e);
+      }
+    }
+
     // UI update loop
     stopBtn.disabled = false;
     startBtn.disabled = true;
     downloadBtn.disabled = true;
     downloadBtn.removeAttribute('href');
     downloadBtn.removeAttribute('download');
+    if (downloadUrl) { try { URL.revokeObjectURL(downloadUrl); } catch(e){} downloadUrl = null; }
 
     uiTimer = setInterval(() => {
       const now = audioCtx.currentTime;
@@ -680,6 +871,27 @@
   startBtn.addEventListener('click', startGeneration);
   stopBtn.addEventListener('click', () => stopGeneration(false));
 
+  // 下載按鈕：若為 <button> 元素，改用動態觸發下載
+  downloadBtn.addEventListener('click', (e) => {
+    if (downloadBtn.disabled) return;
+    if (downloadUrl) {
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = makeFileName();
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+  });
+
+  // 人聲 UI 啟閉
+  function syncVocalUI() {
+    const en = enableVocalEl ? !!enableVocalEl.checked : true;
+    if (vocalStyleEl) vocalStyleEl.disabled = !en;
+    if (vocalVolumeEl) vocalVolumeEl.disabled = !en;
+  }
+  if (enableVocalEl) enableVocalEl.addEventListener('change', syncVocalUI);
+
   // 依曲風更新按鈕文字
   function syncStartLabel() {
     const secs = clamp(parseInt(durationEl.value||'180',10)||180, 30, 600);
@@ -688,5 +900,6 @@
     timeText.textContent = `00:00 / ${fmtTime(secs)}`;
   }
   durationEl.addEventListener('change', syncStartLabel);
+  syncVocalUI();
   syncStartLabel();
 })();

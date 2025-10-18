@@ -10,8 +10,8 @@ header h1 { color: #F5F7FB; margin: 0 0 8px; font-size: 28px; letter-spacing: 0.
 .field { display: flex; flex-direction: column; gap: 8px; }
 .field.inline { flex-direction: row; align-items: center; gap: 8px; }
 label { color: #E5EDFF; font-size: 13px; }
-select, input[type="text"], input[type="number"] { background: #0f152b; color: #E8EEFF; border: 1px solid #233056; border-radius: 10px; padding: 10px 12px; outline: none; transition: border 0.2s ease; }
-select:focus, input:focus { border-color: #6BA6FF; }
+select, input[type="text"], input[type="number"], textarea { background: #0f152b; color: #E8EEFF; border: 1px solid #233056; border-radius: 10px; padding: 10px 12px; outline: none; transition: border 0.2s ease; }
+select:focus, input:focus, textarea:focus { border-color: #6BA6FF; }
 .unit { color: #98A2B3; font-size: 14px; }
 
 .buttons { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }

@@ -39,6 +39,32 @@
         <span class="unit">秒</span>
       </div>
 
+      <div class="field" style="grid-column: 1 / -1;">
+        <label for="lyrics">歌詞（可選）</label>
+        <textarea id="lyrics" rows="4" placeholder="在此輸入歌詞，系統將以 AI 合成歌聲演唱。若留空則以 La/Na 音節演唱。"></textarea>
+      </div>
+
+      <div class="field">
+        <label for="enableVocal">
+          <input id="enableVocal" type="checkbox" checked />
+          啟用 AI 歌聲（番唱）
+        </label>
+      </div>
+
+      <div class="field">
+        <label for="vocalStyle">歌聲風格</label>
+        <select id="vocalStyle">
+          <option value="female">女性</option>
+          <option value="male">男性</option>
+          <option value="robot">機器人</option>
+        </select>
+      </div>
+
+      <div class="field inline">
+        <label for="vocalVolume">人聲音量</label>
+        <input id="vocalVolume" type="range" min="0" max="1" step="0.01" value="0.7" />
+      </div>
+
       <div class="buttons">
         <button id="startBtn" class="primary">開始生成 (3 分鐘)</button>
         <button id="stopBtn" class="ghost" disabled>停止</button>
